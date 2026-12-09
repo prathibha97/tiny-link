@@ -1,19 +1,16 @@
 package shortener
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 )
 
 type Handler struct {
-	store    *URLStore
-	base_url string
+	svc     *Service
+	baseURL string
 }
 
 type createURLRequest struct {
@@ -26,14 +23,19 @@ type createURLResponse struct {
 	OriginalURL string `json:"original_url"`
 }
 
-func NewHandler(store *URLStore, base_url string) *Handler {
+func NewHandler(svc *Service, base_url string) *Handler {
 	return &Handler{
-		store:    store,
-		base_url: strings.TrimRight(base_url, "/"),
+		svc:     svc,
+		baseURL: strings.TrimRight(base_url, "/"),
 	}
 }
 
-func (h *Handler) CreateURL(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /", h.redirect)
+	mux.HandleFunc("POST /api/urls", h.create)
+}
+
+func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -61,39 +63,26 @@ func (h *Handler) CreateURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsed, err := url.ParseRequestURI(req.URL)
-	if err != nil ||
-		parsed.Host == "" ||
-		(parsed.Scheme != "http" && parsed.Scheme != "https") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "url must be an absolute HTTP or HTTPS URL",
-		})
-		return
-	}
-
-	code, err := generateCode()
+	new, err := h.svc.Create(req.URL)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error": "could not generate short code",
-		})
+		if errors.Is(err, ErrInvalidURL) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "url must be an absolute HTTP or HTTPS URL",
+			})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not generate short code"})
 		return
 	}
-
-	mapping := URLMapping{
-		short_code:   code,
-		original_url: parsed.String(),
-	}
-
-	h.store.Save(mapping)
 
 	writeJSON(w, http.StatusCreated, createURLResponse{
-		Code:        code,
-		ShortURL:    h.base_url + "/" + code,
-		OriginalURL: mapping.original_url,
+		Code:        new.Code,
+		ShortURL:    h.baseURL + "/" + new.Code,
+		OriginalURL: new.OriginalURL,
 	})
 }
 
-func (h *Handler) Redirect(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) redirect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -106,25 +95,21 @@ func (h *Handler) Redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mapping, ok := h.store.Get(code)
-	if !ok {
-		http.NotFound(w, r)
+	mapping, err := h.svc.Get(code)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not resolve short code"})
 		return
 	}
-	http.Redirect(w, r, mapping.original_url, http.StatusFound)
+
+	http.Redirect(w, r, mapping.OriginalURL, http.StatusFound)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
-}
-
-func generateCode() (string, error) {
-	bytes := make([]byte, 6)
-
-	if _, err := rand.Read(bytes); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(bytes), nil
 }

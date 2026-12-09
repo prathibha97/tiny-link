@@ -5,15 +5,17 @@ import (
 	"net/http"
 
 	"github.com/prathibha97/tiny-link/internal/shortener"
+	"github.com/prathibha97/tiny-link/internal/shortener/memory"
 )
 
 func main() {
-	store := shortener.NewURLStore()
+	repo := memory.NewRepository()
+	store := shortener.NewService(repo)
 	handler := shortener.NewHandler(store, "http://localhost:8080")
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/urls", handler.CreateURL)
-	mux.HandleFunc("/", handler.Redirect)
+
+	handler.RegisterRoutes(mux)
 
 	server := &http.Server{
 		Addr:    ":8080",

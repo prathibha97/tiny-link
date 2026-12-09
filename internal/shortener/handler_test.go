@@ -1,4 +1,4 @@
-package shortener
+package shortener_test
 
 import (
 	"encoding/json"
@@ -6,146 +6,97 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/prathibha97/tiny-link/internal/shortener"
+	"github.com/prathibha97/tiny-link/internal/shortener/memory"
 )
 
-func TestCreateURL(t *testing.T) {
-	store := NewURLStore()
-	handler := NewHandler(store, "http://localhost:8080")
+const testBaseURL = "https://localhost:8080"
 
-	body := `{"url": "https://go.dev"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/urls", strings.NewReader(body))
+func newTestMux() *http.ServeMux {
+	repo := memory.NewRepository()
+	svc := shortener.NewService(repo)
+	handler := shortener.NewHandler(svc, testBaseURL)
 
-	req.Header.Set("Content-Type", "application/json")
-
-	rec := httptest.NewRecorder()
-	handler.CreateURL(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Fatalf(
-			"expected status %d, got %d: %s",
-			http.StatusCreated,
-			rec.Code,
-			rec.Body.String(),
-		)
-	}
-
-	var response createURLResponse
-	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
-
-	if response.Code == "" {
-		t.Fatal("expected a generated short code")
-	}
-
-	if response.OriginalURL != "https://go.dev" {
-		t.Errorf("unexpected original URL: %s", response.OriginalURL)
-	}
-
-	if response.ShortURL != "http://localhost:8080/"+response.Code {
-		t.Errorf("unexpected short URL: %s", response.ShortURL)
-	}
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	return mux
 }
 
-func TestRedirect(t *testing.T) {
-	store := NewURLStore()
-	handler := NewHandler(store, "http://localhost:8080")
+func TestCreateAndRedirect(t *testing.T) {
+	mux := newTestMux()
+	const destination = "https://go.dev"
 
-	store.Save(URLMapping{
-		short_code:   "go123",
-		original_url: "https://go.dev",
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/go123", nil)
-	rec := httptest.NewRecorder()
-	handler.Redirect(rec, req)
-
-	if rec.Code != http.StatusFound {
-		t.Fatalf(
-			"expected status %d, got %d: %s",
-			http.StatusFound,
-			rec.Code,
-			rec.Body.String(),
-		)
+	create := httptest.NewRecorder()
+	mux.ServeHTTP(create, httptest.NewRequest(http.MethodPost, "/api/urls",
+		strings.NewReader(`{"url":"https://go.dev"}`)))
+	if create.Code != http.StatusCreated {
+		t.Fatalf("POST status = %d, want 201. Body: %s", create.Code, create.Body)
 	}
 
-	if rec.Header().Get("Location") != "https://go.dev" {
-		t.Errorf("unexpected redirect location: %s", rec.Header().Get("Location"))
+	var response struct {
+		Code        string `json:"code"`
+		ShortURL    string `json:"short_url"`
+		OriginalURL string `json:"original_url"`
+	}
+	if err := json.Unmarshal(create.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if response.Code == "" || response.OriginalURL != destination {
+		t.Fatalf("unexpected create response: %+v", response)
+	}
+	if want := testBaseURL + "/" + response.Code; response.ShortURL != want {
+		t.Fatalf("short URL = %q, want %q", response.ShortURL, want)
+	}
+
+	redirect := httptest.NewRecorder()
+	mux.ServeHTTP(redirect, httptest.NewRequest(http.MethodGet, response.ShortURL, nil))
+	if redirect.Code != http.StatusFound {
+		t.Fatalf("GET status = %d, want 302. Body: %s", redirect.Code, redirect.Body)
+	}
+	if got := redirect.Header().Get("Location"); got != destination {
+		t.Errorf("Location = %q, want %q", got, destination)
 	}
 }
 
 func TestRedirectNotFound(t *testing.T) {
-	store := NewURLStore()
-	handler := NewHandler(store, "http://localhost:8080")
-
-	req := httptest.NewRequest(http.MethodGet, "/missing123", nil)
 	rec := httptest.NewRecorder()
-	handler.Redirect(rec, req)
+	newTestMux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/missing123", nil))
 
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf(
-			"expected status %d, got %d: %s",
-			http.StatusNotFound,
-			rec.Code,
-			rec.Body.String(),
-		)
+		t.Fatalf("GET status = %d, want 404. Body: %s", rec.Code, rec.Body)
 	}
-
-	if rec.Header().Get("Location") != "" {
-		t.Errorf("unexpected redirect location: %s", rec.Header().Get("Location"))
+	if got := rec.Header().Get("Location"); got != "" {
+		t.Errorf("unexpected Location header: %q", got)
 	}
 }
 
-func TestCreateURLInvalidScheme(t *testing.T) {
-	store := NewURLStore()
-	handler := NewHandler(store, "http://localhost:8080")
+func TestCreateURLBadRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		message string
+	}{
+		{"invalid scheme", `{"url":"ftp://example.com/file"}`, "url must be an absolute HTTP or HTTPS URL"},
+		{"malformed JSON", `{"url": }`, "invalid JSON request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			newTestMux().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/urls",
+				strings.NewReader(tc.body)))
 
-	body := `{"url": "ftp://example.com/file"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/urls", strings.NewReader(body))
-
-	req.Header.Set("Content-Type", "application/json")
-
-	rec := httptest.NewRecorder()
-	handler.CreateURL(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf(
-			"expected status %d, got %d: %s",
-			http.StatusBadRequest,
-			rec.Code,
-			rec.Body.String(),
-		)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("POST status = %d, want 400. Body: %s", rec.Code, rec.Body)
+			}
+			var response struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode error response: %v", err)
+			}
+			if response.Error != tc.message {
+				t.Errorf("error = %q, want %q", response.Error, tc.message)
+			}
+		})
 	}
-
-	if len(store.urls) != 0 {
-		t.Errorf("expected empty store, got %d mappings", len(store.urls))
-	}
-
-}
-
-func TestCreateURLInvalidJSON(t *testing.T) {
-	store := NewURLStore()
-	handler := NewHandler(store, "http://localhost:8080")
-
-	body := `{"url": }`
-	req := httptest.NewRequest(http.MethodPost, "/api/urls", strings.NewReader(body))
-
-	req.Header.Set("Content-Type", "application/json")
-
-	rec := httptest.NewRecorder()
-	handler.CreateURL(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf(
-			"expected status %d, got %d: %s",
-			http.StatusBadRequest,
-			rec.Code,
-			rec.Body.String(),
-		)
-	}
-
-	if len(store.urls) != 0 {
-		t.Errorf("expected empty store, got %d mappings", len(store.urls))
-	}
-
 }

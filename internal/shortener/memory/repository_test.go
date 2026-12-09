@@ -1,17 +1,19 @@
-package shortener
+package memory
 
 import (
 	"fmt"
 	"sync"
 	"testing"
+
+	"github.com/prathibha97/tiny-link/internal/shortener"
 )
 
 func TestURLStoreSaveAndGet(t *testing.T) {
-	store := NewURLStore()
+	store := NewRepository()
 
-	want := URLMapping{
-		short_code:   "go123",
-		original_url: "https://go.dev",
+	want := shortener.URLMapping{
+		Code:   "go123",
+		OriginalURL: "https://go.dev",
 	}
 
 	store.Save(want)
@@ -27,7 +29,7 @@ func TestURLStoreSaveAndGet(t *testing.T) {
 }
 
 func TestURLStoreGetMissing(t *testing.T) {
-	store := NewURLStore()
+	store := NewRepository()
 
 	_, ok := store.Get("missing")
 	if ok {
@@ -36,7 +38,7 @@ func TestURLStoreGetMissing(t *testing.T) {
 }
 
 func TestURLStoreConcurrentAccess(t *testing.T) {
-	store := NewURLStore()
+	store := NewRepository()
 
 	var wg sync.WaitGroup
 
@@ -48,9 +50,9 @@ func TestURLStoreConcurrentAccess(t *testing.T) {
 
 			code := fmt.Sprintf("code-%d", i)
 
-			store.Save(URLMapping{
-				short_code:   code,
-				original_url: "https://go.dev",
+			store.Save(shortener.URLMapping{
+				Code:   code,
+				OriginalURL: "https://go.dev",
 			})
 			store.Get(code)
 		}(i)
