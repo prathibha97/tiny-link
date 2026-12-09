@@ -1,13 +1,10 @@
 package shortener
 
-import (
-	"context"
-	"sync"
-)
+import "sync"
 
 type URLMapping struct {
-	Code        string
-	OriginalURL string
+	original_url string
+	short_code   string
 }
 
 type URLStore struct {
@@ -21,30 +18,17 @@ func NewURLStore() *URLStore {
 	}
 }
 
-func (s *URLStore) Save(ctx context.Context, mapping URLMapping) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
+func (s *URLStore) Save(mapping URLMapping) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.urls[mapping.Code] = mapping
-	return nil
+	s.urls[mapping.short_code] = mapping
 }
 
-func (s *URLStore) Get(ctx context.Context, code string) (URLMapping, error) {
-	if err := ctx.Err(); err != nil {
-		return URLMapping{}, err
-	}
-
+func (s *URLStore) Get(short_code string) (URLMapping, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	mapping, ok := s.urls[code]
-	if !ok {
-		return URLMapping{}, ErrNotFound
-	}
-
-	return mapping, nil
+	mapping, ok := s.urls[short_code]
+	return mapping, ok
 }

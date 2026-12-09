@@ -12,7 +12,7 @@ import (
 )
 
 type Handler struct {
-	store    Store
+	store    *URLStore
 	base_url string
 }
 
@@ -26,7 +26,7 @@ type createURLResponse struct {
 	OriginalURL string `json:"original_url"`
 }
 
-func NewHandler(store Store, base_url string) *Handler {
+func NewHandler(store *URLStore, base_url string) *Handler {
 	return &Handler{
 		store:    store,
 		base_url: strings.TrimRight(base_url, "/"),
@@ -71,52 +71,25 @@ func (h *Handler) CreateURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	const maxAttempts = 5
-
-	var mapping URLMapping
-	saved := false
-
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		code, err := generateCode()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{
-				"error": "could not generate short code",
-			})
-			return
-		}
-
-		mapping = URLMapping{
-			Code:        code,
-			OriginalURL: parsed.String(),
-		}
-
-		err = h.store.Save(r.Context(), mapping)
-		if err == nil {
-			saved = true
-			break
-		}
-
-		if errors.Is(err, ErrCodeConflict) {
-			continue
-		}
-
+	code, err := generateCode()
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error": "could not save URL mapping",
+			"error": "could not generate short code",
 		})
 		return
 	}
 
-	if !saved {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error": "could not generate a unique short code",
-		})
-		return
+	mapping := URLMapping{
+		short_code:   code,
+		original_url: parsed.String(),
 	}
+
+	h.store.Save(mapping)
 
 	writeJSON(w, http.StatusCreated, createURLResponse{
-		Code:        mapping.Code,
-		ShortURL:    h.base_url + "/" + mapping.Code,
-		OriginalURL: mapping.OriginalURL,
+		Code:        code,
+		ShortURL:    h.base_url + "/" + code,
+		OriginalURL: mapping.original_url,
 	})
 }
 
@@ -133,19 +106,12 @@ func (h *Handler) Redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mapping, err := h.store.Get(r.Context(), code)
-
-	if errors.Is(err, ErrNotFound) {
+	mapping, ok := h.store.Get(code)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-
-	if err != nil {
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
-	}
-
-	http.Redirect(w, r, mapping.OriginalURL, http.StatusFound)
+	http.Redirect(w, r, mapping.original_url, http.StatusFound)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

@@ -1,8 +1,6 @@
 package shortener
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -12,31 +10,28 @@ func TestURLStoreSaveAndGet(t *testing.T) {
 	store := NewURLStore()
 
 	want := URLMapping{
-		Code:        "go123",
-		OriginalURL: "https://go.dev",
+		short_code:   "go123",
+		original_url: "https://go.dev",
 	}
 
-	if err := store.Save(context.Background(), want); err != nil {
-		t.Fatal(err)
+	store.Save(want)
+
+	got, ok := store.Get("go123")
+	if !ok {
+		t.Fatal("expected mapping to exist")
 	}
 
-	mapping, err := store.Get(context.Background(), "go123")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if mapping != want {
-		t.Fatalf("got %v, want %v", mapping, want)
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
 
 func TestURLStoreGetMissing(t *testing.T) {
 	store := NewURLStore()
 
-	_, err := store.Get(context.Background(), "missing")
-
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("expected ErrNotFound, got %v", err)
+	_, ok := store.Get("missing")
+	if ok {
+		t.Fatal("expected missing mapping to return false")
 	}
 }
 
@@ -53,11 +48,11 @@ func TestURLStoreConcurrentAccess(t *testing.T) {
 
 			code := fmt.Sprintf("code-%d", i)
 
-			store.Save(context.Background(), URLMapping{
-				Code:        code,
-				OriginalURL: "https://go.dev",
+			store.Save(URLMapping{
+				short_code:   code,
+				original_url: "https://go.dev",
 			})
-			store.Get(context.Background(), code)
+			store.Get(code)
 		}(i)
 	}
 	wg.Wait()
