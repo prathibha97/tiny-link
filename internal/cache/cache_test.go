@@ -122,3 +122,67 @@ func TestCacheConcurrentAccess(t *testing.T) {
 	close(start)
 	wg.Wait()
 }
+
+func TestCacheOverwrite(t *testing.T) {
+	c := cache.New()
+	const (
+		key            = "abc"
+		originalURL    = "https://example.com"
+		replacementURL = "https://go.dev"
+		ttl            = time.Hour
+	)
+
+	c.Set(key, originalURL, ttl)
+	if got, ok := c.Get(key); !ok || got != originalURL {
+		t.Fatalf("before overwrite: Get(%q) = (%q, %t), want (%q, true)", key, got, ok, originalURL)
+	}
+
+	c.Set(key, replacementURL, ttl)
+	if got, ok := c.Get(key); !ok || got != replacementURL {
+		t.Fatalf("after overwrite: Get(%q) = (%q, %t), want (%q, true)", key, got, ok, replacementURL)
+	}
+}
+
+func TestCacheTTLReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cache.New()
+		const (
+			key            = "abc"
+			originalURL    = "https://example.com"
+			replacementURL = "https://go.dev"
+			originalTTL    = 10 * time.Second
+			overwriteAfter = 5 * time.Second
+			replacementTTL = 20 * time.Second
+		)
+
+		start := time.Now()
+		originalDeadline := start.Add(originalTTL)
+		replacementDeadline := start.Add(overwriteAfter + replacementTTL)
+
+		c.Set(key, originalURL, originalTTL)
+		if got, ok := c.Get(key); !ok || got != originalURL {
+			t.Fatalf("before overwrite: Get(%q) = (%q, %t), want (%q, true)", key, got, ok, originalURL)
+		}
+
+		time.Sleep(overwriteAfter)
+		c.Set(key, replacementURL, replacementTTL)
+		if got, ok := c.Get(key); !ok || got != replacementURL {
+			t.Fatalf("after overwrite: Get(%q) = (%q, %t), want (%q, true)", key, got, ok, replacementURL)
+		}
+
+		time.Sleep(time.Until(originalDeadline))
+		if got, ok := c.Get(key); !ok || got != replacementURL {
+			t.Fatalf("at original expiry: Get(%q) = (%q, %t), want (%q, true)", key, got, ok, replacementURL)
+		}
+
+		time.Sleep(time.Until(replacementDeadline.Add(-time.Nanosecond)))
+		if got, ok := c.Get(key); !ok || got != replacementURL {
+			t.Fatalf("just before replacement expiry: Get(%q) = (%q, %t), want (%q, true)", key, got, ok, replacementURL)
+		}
+
+		time.Sleep(time.Nanosecond)
+		if got, ok := c.Get(key); ok || got != "" {
+			t.Fatalf("at replacement expiry: Get(%q) = (%q, %t), want (%q, false)", key, got, ok, "")
+		}
+	})
+}
